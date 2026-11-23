@@ -34,6 +34,7 @@ jobs:
       - uses: ./.github/actions/build
         with:
           system: ${{ matrix.system }}
+          cachix-name: ${{ vars.CACHIX_NAME }}
           # Pushed from trunk only.
           cachix-auth-token: ${{ github.event_name == 'push' && secrets.CACHIX_AUTH_TOKEN || '' }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
@@ -71,5 +72,13 @@ jobs:
 
           diff -u sources.json.committed sources.json || {
             echo "sources.json does not match Anthropic's signed index" >&2
+            exit 1
+          }
+
+          # Same for Claude Code: at the same Desktop, regenerating from the
+          # app's pin and the signed release manifest must give the same file.
+          nix develop --command ./scripts/update-claude-code.sh --force
+          git diff --exit-code -- claude-code/sources.json || {
+            echo "claude-code/sources.json does not match the pin and signed manifest" >&2
             exit 1
           }

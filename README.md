@@ -9,9 +9,49 @@ pin current automatically.
 
 ```nix
 {
-  inputs.claude-desktop.url = "github:danielbodart/claude-desktop";
+  inputs.claude-desktop.url = "github:AlexeyMatskevich/claude-desktop";
 }
 ```
+
+## This fork
+
+A fork of [danielbodart/claude-desktop](https://github.com/danielbodart/claude-desktop)
+with two additions, kept in their own files so upstream merges stay clean.
+
+**Desktop runs in an FHS environment** (`nix/fhs.nix`). Code mode downloads
+Anthropic's own Claude Code binary into `~/.config/Claude/claude-code/<version>`
+and runs it, and that binary needs `/lib64/ld-linux-*.so`, which NixOS only
+has with nix-ld. `claude-desktop` now starts the app under `buildFHSEnv`
+(bubblewrap), where the loader exists, so Code mode works without nix-ld and
+without patching the app. The same `/usr` carries the OVMF firmware and
+virtiofsd Cowork hardcodes, so the module no longer links them into the real
+root. The bare build is still there as `claude-desktop-unwrapped`, and
+`programs.claude-desktop.fhs = false` selects it.
+
+Inside the environment `sudo` does not work (bubblewrap sets no_new_privs),
+and `/usr/bin` comes first on `PATH`; the host's tools are still reachable
+after it.
+
+**Claude Code, at the version Desktop pins** (`claude-code/`). Every Desktop
+release embeds the manifest of the Claude Code build its Code mode downloads.
+`scripts/update-claude-code.sh` reads that pin out of the signed `.deb`, takes
+the hashes from Claude Code's PGP-signed release manifest for that version, and
+refuses if the two disagree. The hourly Upstream workflow runs it right after
+the Desktop update, so the CLI moves in the same commit and under the same
+`v<desktop>` tag; the `claude-code-matches-desktop-pin` check holds the two
+together. No dependency on nixpkgs' `claude-code`.
+
+With `programs.claude-desktop.enable`, `claude` is on PATH too, the same
+build as Code mode. Set `programs.claude-desktop.claude-code.enable = false`
+to keep one from elsewhere.
+
+Desktop can still move its own Code mode past the pin: Anthropic can switch on
+an auto-update that follows Claude Code's `stable` channel. The CLI stays at
+the pin until the next Desktop release.
+
+CI pushes to the Cachix cache named by the repository variable `CACHIX_NAME`
+(token in the `CACHIX_AUTH_TOKEN` secret), and pulls from upstream's cache
+too, since the unwrapped app and QEMU are the same derivations.
 
 ## Why another one
 
@@ -263,9 +303,11 @@ nix flake check          # builds the package, runs shellcheck, checks the pin
 
 ## Binary cache
 
-CI pushes both architectures to `https://danielbodart.cachix.org`, so you can
-substitute the build instead of downloading a 170 MB `.deb` and patching it
-yourself.
+CI pushes both architectures to `https://claudedesktopcodenixos.cachix.org`
+(upstream: `https://danielbodart.cachix.org`), so you can substitute the build
+instead of downloading a 170 MB `.deb` and patching it yourself. This fork's
+cache also has `claude-code`; upstream's has the unwrapped app and QEMU, which
+are the same store paths here.
 
 The flake offers the cache through `nixConfig`, which Nix applies only if you
 are a trusted user and otherwise reports as ignored. On NixOS the reliable
@@ -273,8 +315,12 @@ place to put it is your own configuration:
 
 ```nix
 nix.settings = {
-  substituters = [ "https://danielbodart.cachix.org" ];
+  substituters = [
+    "https://claudedesktopcodenixos.cachix.org"
+    "https://danielbodart.cachix.org"
+  ];
   trusted-public-keys = [
+    "claudedesktopcodenixos.cachix.org-1:PpFCsDxEJqjS+Qc08kHmtkzwZthRn2CqXVTKKqkFD+g="
     "danielbodart.cachix.org-1:751qv4GxLFJCThWMEw1WL6kUqY0DpF6oqPqsLKnnEwU="
   ];
 };

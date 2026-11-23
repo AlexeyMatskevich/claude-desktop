@@ -1,6 +1,6 @@
 name: Build and smoke-test
 description: >-
-  Build claude-desktop for one system, then run the result. Shared by the CI
+  Build claude-desktop and claude-code for one system, then run the results. Shared by the CI
   workflow and by the verification stages of the Upstream and Weekly update
   workflows, so that what lands on trunk is checked exactly the way a pull
   request is.
@@ -9,11 +9,15 @@ inputs:
   system:
     description: Nix system double, used only in log output.
     required: true
+  cachix-name:
+    description: >-
+      The Cachix cache to pull from and push to: the repository variable
+      CACHIX_NAME, so a fork names its own.
+    required: true
   cachix-auth-token:
     description: >-
-      Write token for the danielbodart Cachix cache. Optional: without one the
-      build still runs, it just is not pushed anywhere. CI passes it only on
-      trunk.
+      Write token for that Cachix cache. Optional: without one the build
+      still runs, it just is not pushed anywhere. CI passes it only on trunk.
     required: false
     default: ""
   github-token:
@@ -47,16 +51,21 @@ runs:
         sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
         sudo sysctl -w kernel.unprivileged_userns_clone=1 || true
 
+    # Upstream's cache as a read-only extra: the unwrapped app and qemu-cowork
+    # are the same derivations as there for as long as package.nix and
+    # flake.lock agree, which saves building QEMU.
     - uses: cachix/install-nix-action@75c75c31ebece974e48ebc36b4ad125bd97bd97b # v31.11.3
       with:
         extra_nix_config: |
           experimental-features = nix-command flakes
           access-tokens = github.com=${{ inputs.github-token }}
+          extra-substituters = https://danielbodart.cachix.org
+          extra-trusted-public-keys = danielbodart.cachix.org-1:751qv4GxLFJCThWMEw1WL6kUqY0DpF6oqPqsLKnnEwU=
 
     # Pulls only: what is pushed is named below.
     - uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866 # v17
       with:
-        name: danielbodart
+        name: ${{ inputs.cachix-name }}
         authToken: ${{ inputs.cachix-auth-token }}
         skipPush: true
 
@@ -66,11 +75,14 @@ runs:
 
     - name: Build
       shell: bash
-      run: nix build .#claude-desktop --print-build-logs --out-link result
+      run: |
+        nix build .#claude-desktop --print-build-logs --out-link result
+        nix build .#claude-code --print-build-logs --out-link result-claude-code
 
     # Electron reports its own version through the packaged app, so this
     # exercises the patched interpreter, the RPATHs and the asar in one go.
     # Anything autoPatchelfHook got wrong shows up here as a loader error.
+    # It runs through the FHS environment, so bubblewrap is exercised too.
     - name: Run the packaged app
       shell: bash
       run: |
@@ -82,12 +94,29 @@ runs:
           exit 1
         }
 
+    # The Bun executable carries its JavaScript after the ELF, so a version
+    # string out of it means the patched interpreter left that intact.
+    - name: Run the packaged CLI
+      shell: bash
+      run: |
+        version="$(HOME="$RUNNER_TEMP" ./result-claude-code/bin/claude --version)"
+        expected="$(jq -r .version claude-code/sources.json)"
+        echo "claude reported $version on ${{ inputs.system }}"
+        [ "$version" = "$expected (Claude Code)" ] || {
+          echo "expected $expected" >&2
+          exit 1
+        }
+
     # The package outputs and their closures, and nothing else: not the
-    # checks' builds (the cache's 5 GB free tier).
+    # checks' builds (the cache's 5 GB free tier). The FHS wrapper is left
+    # out: buildFHSEnv marks it local-build-only, and it is a few symlinks.
     - name: Push the packages to Cachix
       if: inputs.cachix-auth-token != ''
       shell: bash
-      run: nix build --print-out-paths .#claude-desktop .#qemu-cowork | cachix push danielbodart
+      run: |
+        nix build --print-out-paths \
+          .#claude-desktop-unwrapped .#qemu-cowork .#claude-code |
+          cachix push ${{ inputs.cachix-name }}
 
     - name: Report closure size
       shell: bash

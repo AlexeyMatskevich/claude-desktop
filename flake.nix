@@ -9,9 +9,17 @@
   # otherwise says it is ignoring them. See the README for setting the
   # substituter in a NixOS configuration instead, which is what most people
   # actually want.
+  #
+  # This fork's cache has everything it builds, Claude Code included. Upstream's
+  # is listed second: the unwrapped app and qemu-cowork are the same
+  # derivations there for as long as package.nix and flake.lock agree.
   nixConfig = {
-    extra-substituters = [ "https://danielbodart.cachix.org" ];
+    extra-substituters = [
+      "https://claudedesktopcodenixos.cachix.org"
+      "https://danielbodart.cachix.org"
+    ];
     extra-trusted-public-keys = [
+      "claudedesktopcodenixos.cachix.org-1:PpFCsDxEJqjS+Qc08kHmtkzwZthRn2CqXVTKKqkFD+g="
       "danielbodart.cachix.org-1:751qv4GxLFJCThWMEw1WL6kUqY0DpF6oqPqsLKnnEwU="
     ];
   };
@@ -37,8 +45,15 @@
           config.allowUnfree = true;
         };
 
+      # claude-desktop is the app in an FHS environment, so the Claude Code it
+      # downloads for Code mode can run (nix/fhs.nix). claude-desktop-unwrapped
+      # is the store-path build inside it, for anyone who would rather use
+      # nix-ld. claude-code is the CLI at the version that Desktop pins; in the
+      # overlay it takes the place of nixpkgs' claude-code.
       overlay = final: prev: {
-        claude-desktop = final.callPackage ./package.nix { };
+        claude-desktop-unwrapped = final.callPackage ./package.nix { };
+        claude-desktop = final.callPackage ./nix/fhs.nix { };
+        claude-code = final.callPackage ./claude-code/package.nix { };
       };
     in
     {
@@ -48,11 +63,13 @@
         system:
         let
           pkgs = pkgsFor system;
-          claude-desktop = pkgs.callPackage ./package.nix { };
+          claude-desktop-unwrapped = pkgs.callPackage ./package.nix { };
+          claude-desktop = pkgs.callPackage ./nix/fhs.nix { inherit claude-desktop-unwrapped; };
+          claude-code = pkgs.callPackage ./claude-code/package.nix { };
         in
         {
-          inherit claude-desktop;
-          inherit (claude-desktop) qemu-cowork;
+          inherit claude-desktop claude-desktop-unwrapped claude-code;
+          inherit (claude-desktop-unwrapped) qemu-cowork;
           default = claude-desktop;
         }
       );
@@ -63,6 +80,11 @@
           type = "app";
           program = nixpkgs.lib.getExe self.packages.${system}.claude-desktop;
           meta.description = "Launch Claude Desktop";
+        };
+        claude-code = {
+          type = "app";
+          program = nixpkgs.lib.getExe self.packages.${system}.claude-code;
+          meta.description = "Run Claude Code, at the version Claude Desktop pins";
         };
       });
 
@@ -77,7 +99,12 @@
           pkgs = pkgsFor system;
         in
         {
-          inherit (self.packages.${system}) claude-desktop qemu-cowork;
+          inherit (self.packages.${system})
+            claude-desktop
+            claude-desktop-unwrapped
+            claude-code
+            qemu-cowork
+            ;
 
           # Cowork's helper builds the QEMU command line itself, so a trimmed
           # QEMU that has lost a device only fails when someone starts a
@@ -86,7 +113,8 @@
           # device came up. vhost-vsock is left out: it needs /dev/vhost-vsock,
           # so it is only checked for in `-device help`.
           qemu-cowork-boots = pkgs.callPackage ./nix/qemu-cowork-test.nix {
-            inherit (self.packages.${system}) claude-desktop qemu-cowork;
+            claude-desktop = self.packages.${system}.claude-desktop-unwrapped;
+            inherit (self.packages.${system}) qemu-cowork;
           };
 
           # The closure is the point of most of package.nix, so a dependency
@@ -94,9 +122,13 @@
           # The budget covers everything except the app's own store path:
           # that is Anthropic's payload, and a bigger upstream release must
           # not be able to block the hourly update.
+          #
+          # It is the app's closure that is held to this, not the FHS
+          # environment's: that adds a glibc, coreutils and a few tools on
+          # purpose, for the binaries the app downloads and runs.
           closure-is-slim =
             let
-              app = self.packages.${system}.claude-desktop;
+              app = self.packages.${system}.claude-desktop-unwrapped;
             in
             pkgs.runCommand "claude-desktop-closure-is-slim"
               {
@@ -147,11 +179,11 @@
                 ];
               }
               ''
-                expected="${self.packages.${system}.claude-desktop.version}"
+                expected="${self.packages.${system}.claude-desktop-unwrapped.version}"
                 # `asar extract-file` writes the file into the working directory
                 # rather than to stdout.
                 asar extract-file \
-                  ${self.packages.${system}.claude-desktop}/lib/claude-desktop/resources/app.asar \
+                  ${self.packages.${system}.claude-desktop-unwrapped}/lib/claude-desktop/resources/app.asar \
                   package.json
                 actual="$(jq -r .version package.json)"
                 if [ "$expected" != "$actual" ]; then
@@ -160,6 +192,72 @@
                 fi
                 echo "claude-desktop $actual" >$out
               '';
+
+          # The point of packaging claude-code here: the CLI is the build this
+          # architecture's Desktop pins, not just one with the same version
+          # string. The checksum Desktop embeds is compared, as SRI, with the
+          # hash claude-code/sources.json fetches, so a stale or hand-edited
+          # sources file fails even when the version label happens to match.
+          claude-code-matches-desktop-pin =
+            let
+              cli = self.packages.${system}.claude-code;
+              cliSources = nixpkgs.lib.importJSON ./claude-code/sources.json;
+            in
+            pkgs.runCommand "claude-code-matches-desktop-pin"
+              {
+                nativeBuildInputs = [
+                  pkgs.asar
+                  pkgs.jq
+                ];
+                platform = cliSources.sources.${system}.platform;
+                expectedHash = cliSources.sources.${system}.hash;
+                expectedVersion = cli.version;
+                expectedDesktop = cliSources.desktopVersion;
+                actualDesktop = self.packages.${system}.claude-desktop-unwrapped.version;
+              }
+              ''
+                if [ "$expectedDesktop" != "$actualDesktop" ]; then
+                  echo "claude-code/sources.json follows claude-desktop $expectedDesktop, sources.json pins $actualDesktop" >&2
+                  echo "run scripts/update-claude-code.sh" >&2
+                  exit 1
+                fi
+
+                pin="$(bash ${./scripts/claude-code-pin.sh} \
+                  ${self.packages.${system}.claude-desktop-unwrapped}/lib/claude-desktop/resources/app.asar)"
+
+                version="$(jq -r .version <<<"$pin")"
+                if [ "$version" != "$expectedVersion" ]; then
+                  echo "claude-desktop pins claude-code $version, the package is $expectedVersion" >&2
+                  exit 1
+                fi
+
+                checksum="$(jq -r --arg p "$platform" '.manifest.platforms[$p].checksum // empty' <<<"$pin")"
+                hash="sha256-$(printf '%s' "$checksum" | tr a-f A-F | basenc --base16 -d | base64 -w0)"
+                if [ "$hash" != "$expectedHash" ]; then
+                  echo "claude-desktop embeds $platform checksum $checksum ($hash), the package fetches $expectedHash" >&2
+                  exit 1
+                fi
+
+                echo "claude-code $version ($platform $hash), pinned by claude-desktop $actualDesktop" >$out
+              '';
+
+          # Cowork hardcodes these two paths. Inside the FHS environment they
+          # come from its own /usr, so check that they are there and resolve.
+          fhs-has-cowork-paths =
+            let
+              rootfs = self.packages.${system}.claude-desktop.fhsenv;
+              firmware =
+                if pkgs.stdenv.hostPlatform.isAarch64 then "AAVMF/AAVMF_CODE.fd" else "OVMF/OVMF_CODE_4M.fd";
+            in
+            pkgs.runCommand "claude-desktop-fhs-has-cowork-paths" { } ''
+              for path in usr/share/${firmware} usr/libexec/virtiofsd; do
+                if [ ! -e "${rootfs}/$path" ]; then
+                  echo "the FHS environment has no /$path" >&2
+                  exit 1
+                fi
+                echo "/$path -> $(readlink -f "${rootfs}/$path")"
+              done >$out
+            '';
 
           # Evaluation only, not a build: enough to catch an option this module
           # sets that nixpkgs has since renamed or removed, or an assertion the
@@ -201,7 +299,7 @@
           shellcheck =
             pkgs.runCommand "claude-desktop-shellcheck" { nativeBuildInputs = [ pkgs.shellcheck ]; }
               ''
-                shellcheck ${./scripts/update.sh}
+                shellcheck ${./scripts/update.sh} ${./scripts/update-claude-code.sh} ${./scripts/claude-code-pin.sh}
                 touch $out
               '';
         }
@@ -215,6 +313,7 @@
         {
           default = pkgs.mkShell {
             packages = with pkgs; [
+              asar
               curl
               dpkg
               gnupg

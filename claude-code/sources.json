@@ -1,0 +1,19 @@
+{
+  "version": "2.1.330",
+  "desktopVersion": "6.28899.6",
+  "commit": "8c664bec500172ded713624f9ecac0eb7e714829",
+  "sources": {
+    "x86_64-linux": {
+      "platform": "linux-x64",
+      "url": "https://downloads.claude.ai/claude-code-releases/2.1.330/linux-x64/claude.zst",
+      "hash": "sha256-1To/mquTyHu6CBPREBZ3Z3tFcQCCT1w2BP6pkVrFI3o=",
+      "size": 136550760
+    },
+    "aarch64-linux": {
+      "platform": "linux-arm64",
+      "url": "https://downloads.claude.ai/claude-code-releases/2.1.330/linux-arm64/claude.zst",
+      "hash": "sha256-/TKlsVUmk8gB5vbLPcd+OcJDioc9AGAFWLrovcBrIL0=",
+      "size": 135093946
+    }
+  }
+}

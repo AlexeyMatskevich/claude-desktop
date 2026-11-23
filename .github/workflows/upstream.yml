@@ -4,6 +4,10 @@ name: Upstream
 # hourly rather than waits for a webhook it will never get. It is the
 # repository's release: a new upstream version is the only thing that tags.
 #
+# Claude Code moves with it. Each Desktop release pins the Claude Code its
+# Code mode downloads, and claude-code/sources.json is regenerated from that
+# pin in the same step, so the two land, and are tagged, together.
+#
 # The version only reaches trunk after it has actually built and run on both
 # architectures. That is why this pushes straight to trunk instead of opening
 # a pull request: a PR raised by GITHUB_TOKEN does not trigger workflows, so
@@ -34,6 +38,8 @@ jobs:
       updated: ${{ steps.update.outputs.updated }}
       version: ${{ steps.update.outputs.version }}
       previous: ${{ steps.update.outputs.previous }}
+      code: ${{ steps.update.outputs.code }}
+      previous_code: ${{ steps.update.outputs.previous_code }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -49,17 +55,23 @@ jobs:
           previous="$(jq -r .version sources.json)"
           echo "previous=$previous" >>"$GITHUB_OUTPUT"
 
+          previous_code="$(jq -r .version claude-code/sources.json)"
+          echo "previous_code=$previous_code" >>"$GITHUB_OUTPUT"
+
           nix develop --command ./scripts/update.sh
+          nix develop --command ./scripts/update-claude-code.sh
 
           version="$(jq -r .version sources.json)"
           echo "version=$version" >>"$GITHUB_OUTPUT"
+          code="$(jq -r .version claude-code/sources.json)"
+          echo "code=$code" >>"$GITHUB_OUTPUT"
 
-          if git diff --quiet -- sources.json; then
+          if git diff --quiet -- sources.json claude-code/sources.json; then
             echo "updated=false" >>"$GITHUB_OUTPUT"
             echo "Already at $previous." >>"$GITHUB_STEP_SUMMARY"
           else
             echo "updated=true" >>"$GITHUB_OUTPUT"
-            echo "\`$previous\` -> \`$version\`" >>"$GITHUB_STEP_SUMMARY"
+            echo "\`$previous\` -> \`$version\` (claude-code \`$previous_code\` -> \`$code\`)" >>"$GITHUB_STEP_SUMMARY"
           fi
 
       - name: Upload the candidate sources.json
@@ -67,7 +79,9 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: sources
-          path: sources.json
+          path: |
+            sources.json
+            claude-code/sources.json
           retention-days: 1
 
   verify:
@@ -92,6 +106,7 @@ jobs:
       - uses: ./.github/actions/build
         with:
           system: ${{ matrix.system }}
+          cachix-name: ${{ vars.CACHIX_NAME }}
           cachix-auth-token: ${{ secrets.CACHIX_AUTH_TOKEN }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
@@ -112,26 +127,29 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VERSION: ${{ needs.check.outputs.version }}
           PREVIOUS: ${{ needs.check.outputs.previous }}
+          CODE: ${{ needs.check.outputs.code }}
+          PREVIOUS_CODE: ${{ needs.check.outputs.previous_code }}
           REPOSITORY: ${{ github.repository }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-          git add sources.json
+          git add sources.json claude-code/sources.json
           git commit \
-            -m "claude-desktop: $PREVIOUS -> $VERSION" \
-            -m "Hashes taken from Anthropic's signed apt index. Built and run on x86_64-linux and aarch64-linux before landing."
+            -m "claude-desktop: $PREVIOUS -> $VERSION (claude-code $PREVIOUS_CODE -> $CODE)" \
+            -m "Hashes taken from Anthropic's signed apt index, and for Claude Code from its signed release manifest, checked against the build the app pins. Built and run on x86_64-linux and aarch64-linux before landing."
           git pull --rebase origin trunk
           git push origin HEAD:trunk
 
           # A tag per release, so a consumer can pin one exactly.
-          git tag -a "v$VERSION" -m "claude-desktop $VERSION"
+          git tag -a "v$VERSION" -m "claude-desktop $VERSION, claude-code $CODE"
           git push origin "v$VERSION"
 
           # printf rather than a heredoc, whose body would carry this block's
           # YAML indentation into the release notes.
           printf '%s\n' \
-            "Claude Desktop \`$VERSION\`, repackaged from Anthropic's apt repository." \
+            "Claude Desktop \`$VERSION\`, repackaged from Anthropic's apt repository," \
+            "with Claude Code \`$CODE\`, the build this release pins." \
             "" \
             "Upstream release notes: https://code.claude.com/docs/en/changelog" \
             "" \
@@ -143,5 +161,5 @@ jobs:
             >notes.md
 
           gh release create "v$VERSION" \
-            --title "claude-desktop $VERSION" \
+            --title "claude-desktop $VERSION, claude-code $CODE" \
             --notes-file notes.md

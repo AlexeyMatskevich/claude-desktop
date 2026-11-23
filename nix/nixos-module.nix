@@ -30,11 +30,52 @@ in
   options.programs.claude-desktop = {
     enable = lib.mkEnableOption "Claude Desktop";
 
+    fhs = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = ''
+        Whether to run the app in an FHS environment. Code mode downloads
+        Anthropic's own Claude Code binary and runs it, and that binary needs
+        a standard dynamic loader, which NixOS only has with nix-ld. Inside
+        the environment it finds one, and Cowork finds its firmware and
+        virtiofsd there too. Turn it off to run the bare store-path build,
+        and bring your own nix-ld.
+      '';
+    };
+
     package = lib.mkOption {
       type = lib.types.package;
-      default = self.packages.${pkgs.stdenv.hostPlatform.system}.claude-desktop;
-      defaultText = lib.literalMD "`claude-desktop` from this flake";
+      default =
+        self.packages.${pkgs.stdenv.hostPlatform.system}.${
+          if cfg.fhs then "claude-desktop" else "claude-desktop-unwrapped"
+        };
+      defaultText = lib.literalMD ''
+        `claude-desktop` from this flake, or `claude-desktop-unwrapped` when
+        `fhs` is off
+      '';
       description = "The claude-desktop package to install.";
+    };
+
+    claude-code = {
+      enable = lib.mkOption {
+        type = lib.types.bool;
+        default = true;
+        example = false;
+        description = ''
+          Whether to install the Claude Code CLI, at the version the installed
+          Claude Desktop pins, so the terminal and the app's Code mode run the
+          same build. On by default: Code mode's own copy lives under
+          ~/.config/Claude and is not on PATH. Turn it off to keep a `claude`
+          from elsewhere, such as nixpkgs.
+        '';
+      };
+
+      package = lib.mkOption {
+        type = lib.types.package;
+        default = self.packages.${pkgs.stdenv.hostPlatform.system}.claude-code;
+        defaultText = lib.literalMD "`claude-code` from this flake";
+        description = "The claude-code package to install.";
+      };
     };
 
     gnomeSearchProvider = lib.mkOption {
@@ -79,6 +120,10 @@ in
         services.gnome.gnome-keyring.enable = lib.mkDefault true;
       }
 
+      (lib.mkIf cfg.claude-code.enable {
+        environment.systemPackages = [ cfg.claude-code.package ];
+      })
+
       (lib.mkIf cfg.gnomeSearchProvider {
         environment.systemPackages = [ cfg.package.searchProvider ];
         services.dbus.packages = [ cfg.package.searchProvider ];
@@ -96,7 +141,10 @@ in
         # anywhere else it reports Cowork unsupported without a system one.
         # The bundled copy is the one Anthropic ships and tests, so that is
         # what gets linked.
-        systemd.tmpfiles.rules = [
+        #
+        # The FHS environment carries both in its own /usr, so this is only
+        # for the bare build.
+        systemd.tmpfiles.rules = lib.mkIf (!cfg.fhs) [
           "L+ ${firmware.code} - - - - ${pkgs.OVMF.firmware}"
           "L+ ${firmware.vars} - - - - ${pkgs.OVMF.variables}"
           "L+ /usr/libexec/virtiofsd - - - - ${cfg.package}/lib/claude-desktop/resources/virtiofsd"
