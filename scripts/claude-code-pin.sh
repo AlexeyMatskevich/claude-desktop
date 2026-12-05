@@ -33,19 +33,38 @@ trap "rm -rf '$workdir'" EXIT
 # and the store path have.
 asar extract "$ASAR" "$workdir/app"
 
-# A single-quoted JS string around a JSON object whose first two keys are the
-# version and the manifest. Release manifests contain no single quotes.
-readonly PATTERN="JSON\\.parse\\('\\{\"version\":\"[0-9][^\"]*\",\"manifest\":\\{[^']*'\\)"
+# Desktop embeds more than one release manifest in this shape: besides Claude
+# Code's there is, for example, the SSH remote helper's, served from
+# claude-ssh-releases and versioned by commit hash. So match every
+# JSON.parse('{"version":..,"manifest":{..}}') literal, whatever its version
+# looks like, and select by what makes it Claude Code's: the release server it
+# names. A manifest that names no baseUrl is the older single-manifest shape
+# and is kept; anything that names another server is not Claude Code. Exactly
+# one distinct manifest must remain, so a new ambiguity fails loudly instead
+# of being guessed at. Release manifests contain no single quotes.
+readonly CODE_BASE_URL="https://downloads.claude.ai/claude-code-releases"
+readonly PATTERN="JSON\\.parse\\('\\{\"version\":\"[^\"]*\",\"manifest\":\\{[^']*'\\)"
 
-mapfile -t found < <(grep -rhoE "$PATTERN" "$workdir/app/.vite" 2>/dev/null | sort -u)
+mapfile -t literals < <(grep -rhoE "$PATTERN" "$workdir/app/.vite" 2>/dev/null | sort -u)
+
+[ ${#literals[@]} -gt 0 ] ||
+  die "no embedded release manifest found in $ASAR; the bundle's shape has changed"
+
+found=()
+for literal in "${literals[@]}"; do
+  candidate="${literal#"JSON.parse('"}"
+  candidate="${candidate%"')"}"
+  if jq -e --arg url "$CODE_BASE_URL" '(.baseUrl // $url) == $url' <<<"$candidate" >/dev/null 2>&1; then
+    found+=("$candidate")
+  fi
+done
 
 [ ${#found[@]} -gt 0 ] ||
-  die "no embedded Claude Code manifest found in $ASAR; the bundle's shape has changed"
+  die "${#literals[@]} embedded release manifest(s) in $ASAR, none from $CODE_BASE_URL"
 [ ${#found[@]} -eq 1 ] ||
   die "${#found[@]} different embedded Claude Code manifests found in $ASAR, expected one"
 
-json="${found[0]#"JSON.parse('"}"
-json="${json%"')"}"
+json="${found[0]}"
 
 jq -ce '
   if (.version | type) == "string"
