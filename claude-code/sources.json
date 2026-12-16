@@ -1,19 +1,19 @@
 {
-  "version": "2.1.345",
-  "desktopVersion": "19.9903.1",
-  "commit": "7167d16771ed74eb835d477bdd63ccb1682ae2d5",
+  "version": "2.1.347",
+  "desktopVersion": "19.28495.1",
+  "commit": "e75e57a3b8cb34ede2e5d10fdf37139a7a05b283",
   "sources": {
     "x86_64-linux": {
       "platform": "linux-x64",
-      "url": "https://downloads.claude.ai/claude-code-releases/2.1.345/linux-x64/claude.zst",
-      "hash": "sha256-ahSr8GgG6mArTE0h+HbSw8ta8PjhlZueU9t3QoPbblw=",
-      "size": 121911142
+      "url": "https://downloads.claude.ai/claude-code-releases/2.1.347/linux-x64/claude.zst",
+      "hash": "sha256-SKOi3F0uOEaKB7veJZCwQ8GFqpmoFoyAjrhDcyCNUz4=",
+      "size": 125582780
     },
     "aarch64-linux": {
       "platform": "linux-arm64",
-      "url": "https://downloads.claude.ai/claude-code-releases/2.1.345/linux-arm64/claude.zst",
-      "hash": "sha256-2Tr6FSNr5ZAax5i6j0yhOxc8+wC3kThsDa0BRpQu+S4=",
-      "size": 120815321
+      "url": "https://downloads.claude.ai/claude-code-releases/2.1.347/linux-arm64/claude.zst",
+      "hash": "sha256-p3klkvPEBwlfjMloiwPUCVV1UJFCdeNjSymXcIZyeko=",
+      "size": 124392335
     }
   }
 }
