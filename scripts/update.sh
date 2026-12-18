@@ -71,28 +71,47 @@ gpgv_pinned() {
 }
 
 # Fetch the suite's Release metadata, verify its signature against the pinned
-# key, and print the signed body on stdout. Debian repositories may publish an
-# inline-signed InRelease, a detached Release + Release.gpg pair, or both;
-# Anthropic's has published each at different times. Either way, only bytes
-# covered by a valid signature from the pinned key reach the caller.
+# key, and print the signed body on stdout.
+#
+# A Debian repository can publish the same Release in two signed forms: an
+# inline-signed InRelease and a detached Release + Release.gpg pair. Each can
+# be missing or broken on its own: Anthropic's has served no InRelease at all
+# (2026-12-02) and an InRelease whose inline signature is a binary-mode one
+# that no verifier accepts, beside a valid Release.gpg (2026-12-18). So try
+# every form, InRelease first as apt does, and use the first whose signature
+# verifies against the pinned key; fail only if none does. Whichever form
+# wins, only bytes covered by a valid signature from the pinned key reach the
+# caller, so trying the second form after the first fails gives an attacker
+# nothing they could not get by deleting the first.
 fetch_signed_release() {
   local workdir="$1" keyring="$2" base="$REPO_URL/dists/$SUITE"
+  local failures=()
 
   log "fetching $base/InRelease"
-  if fetch "$base/InRelease" >"$workdir/InRelease" 2>/dev/null; then
-    gpgv_pinned "$keyring" --output "$workdir/Release.signed" "$workdir/InRelease" ||
-      die "InRelease signature does not verify against the pinned key"
-    log "InRelease signature verified"
+  if ! fetch "$base/InRelease" >"$workdir/InRelease" 2>/dev/null; then
+    failures+=("InRelease: not served")
+  elif ! gpgv_pinned "$keyring" --output "$workdir/Release.inline" "$workdir/InRelease"; then
+    failures+=("InRelease: signature does not verify against the pinned key")
   else
-    log "no InRelease; fetching $base/Release and Release.gpg"
-    fetch "$base/Release" >"$workdir/Release.signed"
-    fetch "$base/Release.gpg" >"$workdir/Release.gpg"
-    gpgv_pinned "$keyring" "$workdir/Release.gpg" "$workdir/Release.signed" ||
-      die "Release.gpg signature does not verify against the pinned key"
+    log "InRelease signature verified"
+    cat "$workdir/Release.inline"
+    return
+  fi
+  warn "${failures[-1]}; trying Release + Release.gpg"
+
+  log "fetching $base/Release and Release.gpg"
+  if ! fetch "$base/Release" >"$workdir/Release" 2>/dev/null ||
+     ! fetch "$base/Release.gpg" >"$workdir/Release.gpg" 2>/dev/null; then
+    failures+=("Release + Release.gpg: not served")
+  elif ! gpgv_pinned "$keyring" "$workdir/Release.gpg" "$workdir/Release"; then
+    failures+=("Release.gpg: signature does not verify against the pinned key")
+  else
     log "Release signature verified"
+    cat "$workdir/Release"
+    return
   fi
 
-  cat "$workdir/Release.signed"
+  die "no signed form of $base/Release verifies: $(IFS=';'; echo "${failures[*]}")"
 }
 
 # Field of a Release file's SHA256 section for a given path.
