@@ -2,7 +2,8 @@
 #
 # Print the Claude Code build a Claude Desktop app.asar pins, as compact JSON:
 #
-#   {"version": "2.1.330", "manifest": {"version": ..., "platforms": {...}}, ...}
+#   {"version": "2.1.330", "manifest": {"version": ..., "platforms": {...}},
+#    "baseUrl": "https://downloads.claude.ai/claude-code-releases", ...}
 #
 # Desktop embeds the release manifest of the Claude Code it ships with as a
 # string literal in its main-process bundle, JSON.parse('{"version":...}'),
@@ -37,11 +38,17 @@ asar extract "$ASAR" "$workdir/app"
 # Code's there is, for example, the SSH remote helper's, served from
 # claude-ssh-releases and versioned by commit hash. So match every
 # JSON.parse('{"version":..,"manifest":{..}}') literal, whatever its version
-# looks like, and select by what makes it Claude Code's: the release server it
-# names. A manifest that names no baseUrl is the older single-manifest shape
-# and is kept; anything that names another server is not Claude Code. Exactly
-# one distinct manifest must remain, so a new ambiguity fails loudly instead
-# of being guessed at. Release manifests contain no single quotes.
+# looks like, and select by what makes it Claude Code's: the release tree its
+# baseUrl is in. That is a tree and not one address: a Desktop can pin a
+# release candidate, served from claude-code-releases/rc/<commit>. Path
+# segments may not start with a dot, so nothing climbs back out of the tree.
+# A manifest that names no baseUrl is the older single-manifest shape and
+# means the root; anything elsewhere is not Claude Code. Exactly one distinct
+# manifest must remain, so a new ambiguity fails loudly instead of being
+# guessed at. Release manifests contain no single quotes.
+#
+# The baseUrl is always present in the output, without a trailing slash: the
+# build is at <baseUrl>/<version>/, which is where Desktop itself gets it.
 readonly CODE_BASE_URL="https://downloads.claude.ai/claude-code-releases"
 readonly PATTERN="JSON\\.parse\\('\\{\"version\":\"[^\"]*\",\"manifest\":\\{[^']*'\\)"
 
@@ -54,13 +61,17 @@ found=()
 for literal in "${literals[@]}"; do
   candidate="${literal#"JSON.parse('"}"
   candidate="${candidate%"')"}"
-  if jq -e --arg url "$CODE_BASE_URL" '(.baseUrl // $url) == $url' <<<"$candidate" >/dev/null 2>&1; then
+  if candidate="$(jq -ce --arg root "$CODE_BASE_URL" '
+    .baseUrl = ((.baseUrl // $root) | rtrimstr("/"))
+    | select(.baseUrl | startswith($root))
+    | select(.baseUrl[($root | length):] | test("^(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*$"))
+  ' <<<"$candidate" 2>/dev/null)"; then
     found+=("$candidate")
   fi
 done
 
 [ ${#found[@]} -gt 0 ] ||
-  die "${#literals[@]} embedded release manifest(s) in $ASAR, none from $CODE_BASE_URL"
+  die "${#literals[@]} embedded release manifest(s) in $ASAR, none under $CODE_BASE_URL"
 [ ${#found[@]} -eq 1 ] ||
   die "${#found[@]} different embedded Claude Code manifests found in $ASAR, expected one"
 

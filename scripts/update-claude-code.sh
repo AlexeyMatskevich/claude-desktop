@@ -10,18 +10,16 @@
 #
 #   sources.json                         (hash from Anthropic's signed apt index)
 #     -> claude-desktop_*.deb            (downloaded, checked against that hash)
-#          -> app.asar                   (embedded Claude Code manifest: version
-#                                         and per-platform checksums)
+#          -> app.asar                   (embedded Claude Code manifest: version,
+#                                         per-platform checksums, and baseUrl)
 #   anthropic-archive-keyring.asc        (same key, fingerprint asserted below)
-#     -> <version>/manifest.zst.json     (detached PGP signature, verified)
+#     -> <baseUrl>/<version>/manifest.zst.json (detached PGP signature, verified)
 #          -> linux-{x64,arm64} checksum (must equal the embedded one, recorded)
 #
 # The Claude Code binaries themselves are never downloaded here; Nix fetches
 # them at build time and checks them against the recorded, signed hashes.
 #
 set -euo pipefail
-
-readonly BASE_URL="https://downloads.claude.ai/claude-code-releases"
 
 # Anthropic Claude Code Release Signing <security@anthropic.com>. The same key
 # signs the apt repository, so one keyring serves both scripts.
@@ -131,15 +129,19 @@ USAGE
     tar --extract --no-same-permissions --no-same-owner --directory "$workdir/deb" \
       ./usr/lib/claude-desktop/resources
 
-  local pin version
+  # Everything is fetched from the baseUrl the pin names, as Desktop does. It
+  # is not always the root of the release tree: a pinned release candidate is
+  # under rc/<commit>, and need not have been promoted to the root.
+  local pin version release_url
   pin="$("$PIN_SCRIPT" "$workdir/deb/usr/lib/claude-desktop/resources/app.asar")"
   version="$(jq -r .version <<<"$pin")"
-  log "claude-desktop $desktop_version pins claude-code $version"
+  release_url="$(jq -r .baseUrl <<<"$pin")/$version"
+  log "claude-desktop $desktop_version pins claude-code $version at $release_url"
 
   # Claude Code's own signed manifest for that version.
-  log "fetching $BASE_URL/$version/manifest.zst.json"
-  fetch --output "$workdir/manifest.json" "$BASE_URL/$version/manifest.zst.json"
-  fetch --output "$workdir/manifest.json.sig" "$BASE_URL/$version/manifest.zst.json.sig"
+  log "fetching $release_url/manifest.zst.json"
+  fetch --output "$workdir/manifest.json" "$release_url/manifest.zst.json"
+  fetch --output "$workdir/manifest.json.sig" "$release_url/manifest.zst.json.sig"
 
   # The status lines, not the human-readable ones, which are translated. The
   # last field of VALIDSIG is the primary key's fingerprint.
@@ -154,7 +156,7 @@ USAGE
   local signed_version
   signed_version="$(jq -r .version "$workdir/manifest.json")"
   [ "$signed_version" = "$version" ] ||
-    die "signed manifest at $version names version $signed_version"
+    die "signed manifest at $release_url names version $signed_version"
 
   local json entry platform system binary checksum embedded size
   json="$(jq -n \
@@ -182,7 +184,7 @@ USAGE
     json="$(jq \
       --arg system "$system" \
       --arg platform "$platform" \
-      --arg url "$BASE_URL/$version/$platform/$binary" \
+      --arg url "$release_url/$platform/$binary" \
       --arg hash "$(nix hash convert --hash-algo sha256 --to sri "$checksum")" \
       --argjson size "$size" \
       '.sources[$system] = {platform: $platform, url: $url, hash: $hash, size: $size}' \
