@@ -2,7 +2,7 @@
   description = "Claude Desktop for Linux, pinned to Anthropic's signed apt repository";
 
   inputs = {
-    nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
   };
 
   # Offered, not imposed. Nix applies these only for a trusted user, and
@@ -280,7 +280,7 @@
                         device = "/dev/null";
                         fsType = "ext4";
                       };
-                      system.stateVersion = "26.05";
+                      system.stateVersion = "26.11";
                       users.users.tester.isNormalUser = true;
                       services.desktopManager.gnome.enable = true;
                       programs.claude-desktop = {
